@@ -1,0 +1,34 @@
+@startuml
+title Компоненты микросервиса «Видеонаблюдение»
+
+top to bottom direction
+
+!includeurl https://raw.githubusercontent.com/RicardoNiepel/C4-PlantUML/master/C4_Component.puml
+
+Container(gw, "API Gateway", "Запросы веб-приложения")
+Container(spa, "Веб-приложение", "Смотрит трансляции")
+System_Ext(cams, "Камеры", "Камеры партнёров в доме")
+
+System_Boundary(svc, "Микросервис «Видеонаблюдение»") {
+
+    Container_Boundary(app, "Сервис видео") {
+        Component(api, "API видео", "Go, REST", "Список камер дома, сеанс просмотра, кратковременные ссылки и токены на трансляцию")
+        Component(streams, "Менеджер потоков", "Go", "Добавляет и меняет камеры, настраивает приём их потоков на медиасервере")
+    }
+
+    Container(media, "Медиасервер", "Приём и раздача потоков камер")
+
+    ContainerDb(db, "База видео", "PostgreSQL", "Камеры и параметры потоков")
+}
+
+Rel(gw, api, "Запрашивает список камер и доступ", "REST/JSON")
+Rel(api, streams, "Добавить или изменить камеру")
+Rel(streams, media, "Настраивает потоки и разрешает трансляцию", "API медиасервера")
+
+Rel(cams, media, "Видеопоток")
+Rel(media, spa, "Трансляция",)
+
+Rel(streams, db, "Читает и пишет", "SQL")
+
+LAYOUT_WITH_LEGEND()
+@enduml

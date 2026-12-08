@@ -1,0 +1,33 @@
+@startuml
+title Компоненты микросервиса «Телеметрия»
+
+top to bottom direction
+
+!includeurl https://raw.githubusercontent.com/RicardoNiepel/C4-PlantUML/master/C4_Component.puml
+
+Container(gw, "API Gateway", "Запросы веб-приложения и поток событий к нему")
+ContainerQueue(kafka, "Брокер событий", "Kafka")
+
+System_Boundary(svc, "Микросервис «Телеметрия»") {
+
+    Container_Boundary(app, "Сервис телеметрии") {
+        Component(consumer, "Приёмник показаний", "Go", "Читает телеметрию из брокера, отбрасывает дубликаты, накапливает пачки")
+        Component(store, "Хранилище рядов", "Go", "Пакетно пишет показания, следит за сроками хранения и прореживает старые данные")
+        Component(api, "API телеметрии", "Go, REST", "Текущие значения набором устройств (один запрос вместо N) и история с агрегацией")
+        Component(rt, "Поток реального времени", "Go, WebSocket/SSE", "Передаёт веб-приложению новые показания и статусы устройств")
+    }
+
+    ContainerDb(db, "База временных рядов", "TimescaleDB", "Показания устройств")
+}
+
+Rel(kafka, consumer, "Показания устройств", "Kafka")
+Rel(kafka, rt, "Показания и статусы устройств", "Kafka")
+Rel(gw, api, "Текущие значения и история", "REST/JSON")
+Rel(rt, gw, "Поток событий для клиента", "WebSocket/SSE")
+
+Rel(consumer, store, "Пачки показаний")
+Rel(store, db, "Пишет и прореживает ряды", "SQL")
+Rel(api, db, "Читает ряды и агрегаты", "SQL")
+
+LAYOUT_WITH_LEGEND()
+@enduml

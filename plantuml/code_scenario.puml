@@ -1,0 +1,84 @@
+@startuml
+title Диаграмма классов: модель сценария (микросервис «Сценарии»)
+
+skinparam classAttributeIconSize 0
+left to right direction
+
+class Scenario <<aggregate root>> {
+    +ID: uuid
+    +HomeID: uuid
+    +Name: string
+    +Enabled: bool
+    +Trigger: Trigger
+    +Condition: Condition
+    +Actions: []Action
+    +Enable()
+    +Disable()
+}
+
+interface Trigger <<strategy>> {
+    +Matches(event DeviceEvent): bool
+}
+
+class TelemetryTrigger {
+    +DeviceID: uuid
+    +Metric: string
+    +Predicate: Predicate
+}
+
+class DeviceStateTrigger {
+    +DeviceID: uuid
+    +State: string
+}
+
+class ScheduleTrigger {
+    +Cron: string
+}
+
+interface Condition {
+    +Check(ctx EvaluationContext): bool
+}
+
+class CompositeCondition <<composite>> {
+    +Operator: AND | OR
+}
+
+interface Action <<strategy>> {
+    +Execute(ctx ExecutionContext)
+}
+
+class DeviceCommandAction {
+    +DeviceID: uuid
+    +Capability: string
+    +Params: map
+}
+
+class ScenarioEngine {
+    +OnEvent(event DeviceEvent)
+    +Evaluate(s Scenario, event DeviceEvent): bool
+}
+
+note bottom of Trigger
+  Новый тип триггера (например, «сработал датчик движения»)
+end note
+
+note bottom of CompositeCondition
+  Условия вкладываются друг в друга:
+  «температура ниже 18 И (выходной ИЛИ время после 18:00)»
+end note
+
+Scenario *-- "1" Trigger
+Scenario *-- "0..1" Condition
+Scenario *-- "1..*" Action
+
+Trigger <|.. TelemetryTrigger
+Trigger <|.. DeviceStateTrigger
+Trigger <|.. ScheduleTrigger
+Condition <|.. CompositeCondition
+Condition "1" *-- "*" Condition : вложенные условия
+Action <|.. DeviceCommandAction
+
+ScenarioEngine o-- "*" Scenario : активные сценарии
+ScenarioEngine ..> Trigger : спрашивает
+ScenarioEngine ..> Action : запускает
+@enduml

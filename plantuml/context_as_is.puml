@@ -1,0 +1,24 @@
+@startuml
+title Диаграмма контекста системы «Тёплый дом» As Is
+
+top to bottom direction
+
+!includeurl https://raw.githubusercontent.com/RicardoNiepel/C4-PlantUML/master/C4_Component.puml
+
+Person(resident, "Пользователь", "Управляет устройствами и следит за температурой в доме")
+Person(installer, "Специалист по подключению", "Подключает отопление и датчики")
+
+Enterprise_Boundary(company, "«Тёплый дом»") {
+    System(app, "Приложение", "Монолит на Go (REST API): управление устройствами, мониторинг температуры")
+}
+
+System_Ext(sensors, "Датчики температуры", "Отдают показания по запросу")
+System_Ext(heating, "Отопительное оборудование", "Включается и отключается командами сервера")
+
+Rel(resident, app, "Управляет устройствами, смотрит температуру")
+Rel(installer, app, "Регистрирует оборудование и датчики при подключении")
+Rel(app, sensors, "Запрашивает текущую температуру")
+Rel(app, heating, "Передаёт команды управления")
+
+SHOW_LEGEND()
+@enduml

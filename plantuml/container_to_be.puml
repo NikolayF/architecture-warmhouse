@@ -1,0 +1,88 @@
+@startuml
+title To-Be: контейнеры микросервисной экосистемы
+
+top to bottom direction
+
+!includeurl https://raw.githubusercontent.com/RicardoNiepel/C4-PlantUML/master/C4_Component.puml
+
+Person(resident, "Пользователь", "Подключает комплекты, управляет устройствами")
+Person(support, "Сотрудник поддержки", "Помогает пользователям: видит состояние устройств и историю команд")
+Person(manager, "Менеджер по продажам", "Помогает подобрать и базово настроить оборудование")
+
+System_Boundary(ecosystem, "Экосистема «Тёплый дом» (SaaS)") {
+
+    Container(spa, "Веб-приложение", "Личный кабинет пользователя, рабочее место поддержки и менеджера")
+
+    Container(gw, "API Gateway", "Единая точка входа: проверка JWT и прав доступа, маршрутизация, поток событий")
+
+    Boundary(identity, "Аутентификация", "готовый компонент") {
+        Container(idp, "Пользователи и доступы", "Keycloak", "Регистрация, вход, выпуск JWT, роли")
+        ContainerDb(idb, "База пользователей", "PostgreSQL", "Учётные записи и сессии")
+    }
+
+    System_Boundary(devices, "Микросервис «Управление устройствами»") {
+        Container(devapi, "Сервис устройств", "Go", "Дома и комнаты, подключение комплектов, реестр устройств, команды и состояние")
+        Container(mqtt, "MQTT-брокер", "Соединения устройств через интернет")
+        ContainerDb(devdb, "База устройств", "PostgreSQL", "Дома, устройства, модели, команды, состояние, outbox")
+    }
+
+    System_Boundary(heating, "Микросервис «Управление отоплением»") {
+        Container(heatapi, "Сервис отопления", "Go", "Целевая температура, режимы, автоматическое поддержание тепла")
+        ContainerDb(heatdb, "База отопления", "PostgreSQL", "Зоны отопления и настройки")
+    }
+
+    System_Boundary(scen, "Микросервис «Сценарии»") {
+        Container(scenapi, "Сервис сценариев", "Go", "Хранение и исполнение пользовательских сценариев")
+        ContainerDb(scendb, "База сценариев", "PostgreSQL", "Сценарии и журнал срабатываний")
+    }
+
+    System_Boundary(telemetry, "Микросервис «Телеметрия»") {
+        Container(telapi, "Сервис телеметрии", "Go", "Приём, хранение и выдача показаний устройств")
+        ContainerDb(tsdb, "База временных рядов", "TimescaleDB", "Показания устройств")
+    }
+
+    System_Boundary(video, "Микросервис «Видеонаблюдение»") {
+        Container(vidapi, "Сервис видео", "Go", "Камеры дома и доступ к трансляциям")
+        Container(media, "Медиасервер", "mediamtx", "Приём потоков камер, раздача трансляций веб-приложению")
+        ContainerDb(viddb, "База видео", "PostgreSQL", "Камеры и параметры потоков")
+    }
+
+    ContainerQueue(kafka, "Брокер событий", "Kafka", "Асинхронный обмен событиями между микросервисами")
+}
+
+System_Ext(dev, "Устройства в домах", "Отопление, свет, ворота, датчики, камеры — устройства партнёров")
+
+Rel(resident, spa, "Пользуется", "HTTPS")
+Rel(support, spa, "Поддерживает пользователей", "HTTPS")
+Rel(manager, spa, "Ведёт каталог комплектов", "HTTPS")
+Rel(spa, gw, "Запросы, регистрация и вход, поток событий", "HTTPS, REST/JSON, WebSocket/SSE")
+Rel(spa, media, "Смотрит трансляции", "WebRTC/HLS")
+
+Rel(gw, idp, "Регистрация и вход, проверка JWT", "OIDC")
+Rel(gw, devapi, "Запросы и проверка прав доступа", "REST/JSON")
+Rel(gw, heatapi, "Запросы", "REST/JSON")
+Rel(gw, scenapi, "Запросы", "REST/JSON")
+Rel(gw, telapi, "Запросы и поток событий", "REST/JSON, WebSocket/SSE")
+Rel(gw, vidapi, "Запросы", "REST/JSON")
+
+Rel(idp, idb, "Читает и пишет", "SQL")
+Rel(devapi, devdb, "Читает и пишет", "SQL")
+Rel(heatapi, heatdb, "Читает и пишет", "SQL")
+Rel(scenapi, scendb, "Читает и пишет", "SQL")
+Rel(telapi, tsdb, "Читает и пишет", "SQL")
+Rel(vidapi, viddb, "Читает и пишет", "SQL")
+
+BiRel(devapi, kafka, "События устройств / запросы команд", "Kafka")
+BiRel(heatapi, kafka, "Запросы команд отопления / показания и статусы", "Kafka")
+BiRel(scenapi, kafka, "Запросы команд по сценариям / показания и статусы", "Kafka")
+Rel_Back(telapi, kafka, "Показания и статусы устройств", "Kafka")
+
+BiRel(devapi, mqtt, "Телеметрия и команды", "MQTT")
+BiRel(mqtt, dev, "Подключение, телеметрия и команды", "MQTT/TLS")
+BiRel(devapi, dev, "Опрос модулей отопления прежней версии", "HTTP")
+
+Rel(vidapi, media, "Настраивает потоки", "API медиасервера")
+Rel_Back(media, dev, "Видеопотоки камер", "RTSP")
+
+LAYOUT_WITH_LEGEND()
+@enduml

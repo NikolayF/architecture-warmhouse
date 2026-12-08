@@ -1,0 +1,50 @@
+@startuml
+title Компоненты микросервиса «Управление устройствами»
+
+top to bottom direction
+
+!includeurl https://raw.githubusercontent.com/RicardoNiepel/C4-PlantUML/master/C4_Component.puml
+
+Container(gw, "API Gateway", "Запросы веб-приложения и проверка прав доступа")
+ContainerQueue(kafka, "Брокер событий", "Kafka")
+System_Ext(dev, "Устройства в домах", "Устройства и модули отопления")
+
+System_Boundary(svc, "Микросервис «Управление устройствами»") {
+
+    Container(mqtt, "MQTT-брокер", "Соединения устройств через интернет")
+
+    Container_Boundary(app, "Сервис устройств") {
+        Component(api, "API", "Go, REST", "Для веб-приложения: дома, комнаты, устройства, команды. Для API Gateway: проверка прав доступа к дому")
+        Component(homes, "Дома и доступ", "Go", "Посёлки, дома, комнаты и пользователи с их правами")
+        Component(registry, "Подключение и реестр устройств", "Go", "Комплекты и коды активации, устройства, модели и их возможности")
+        Component(commands, "Команды и состояние", "Go", "Проверяет команды по возможностям модели, хранит состояние устройств и результаты команд")
+        Component(link, "Соединение с устройствами", "Go, MQTT", "Подключает устройства, проверяет их учётные данные, переводит протоколы партнёров в единые события; опрашивает модули прежней версии")
+        Component(outbox, "Издатель событий (Outbox)", "Go", "Публикует события после фиксации транзакции")
+    }
+
+    ContainerDb(db, "База устройств", "PostgreSQL", "Дома, устройства, модели, комплекты, команды, состояние, outbox")
+}
+
+Rel(gw, api, "Запросы и проверка прав доступа", "REST/JSON")
+
+Rel(api, homes, "Дома, комнаты, пользователи")
+Rel(api, registry, "Устройства, комплекты")
+Rel(api, commands, "Команды пользователя")
+
+Rel(kafka, commands, "Запросы команд отопления и сценариев", "Kafka")
+Rel(commands, registry, "Проверяет модель и её возможности")
+BiRel(commands, link, "Команда / подтверждение и состояние")
+Rel(link, outbox, "Показания, статусы, результаты команд")
+Rel(outbox, kafka, "События устройств", "Kafka")
+
+BiRel(link, mqtt, "Телеметрия и команды", "MQTT")
+BiRel(mqtt, dev, "Подключение, телеметрия и команды", "MQTT/TLS")
+BiRel(link, dev, "Опрос модулей прежней версии", "HTTP")
+
+Rel(homes, db, "Дома и участники", "SQL")
+Rel(registry, db, "Устройства и модели", "SQL")
+Rel(commands, db, "Команды и состояние", "SQL")
+Rel(outbox, db, "Читает outbox", "SQL")
+
+LAYOUT_WITH_LEGEND()
+@enduml

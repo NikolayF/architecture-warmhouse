@@ -1,0 +1,213 @@
+@startuml
+title To-Be: ER-диаграмма микросервисов
+
+left to right direction
+hide circle
+skinparam class {
+    BackgroundColor White
+    BorderColor #444444
+    ArrowColor #444444
+}
+skinparam package {
+    BackgroundColor #F7F9FC
+    BorderColor #999999
+    FontStyle bold
+}
+
+database "База пользователей\n«Пользователи и доступы»" as db_identity {
+    entity "Учётная запись" as account {
+        * id : uuid <<PK>>
+        --
+        email : text
+        role : user|support|manager
+    }
+}
+
+database "База устройств\n«Управление устройствами»" as db_devices {
+    entity "Посёлок" as village {
+        * id : uuid <<PK>>
+        --
+        region : text
+        name : text
+    }
+    entity "Дом" as home {
+        * id : uuid <<PK>>
+        --
+        * village_id : uuid <<FK>>
+        address : text
+    }
+    entity "Комната" as room {
+        * id : uuid <<PK>>
+        --
+        * home_id : uuid <<FK>>
+        name : text
+    }
+    entity "Право доступа" as access {
+        * home_id : uuid <<PK,FK>>
+        * user_id : uuid <<PK>>
+        --
+        role : owner|member
+    }
+    entity "Устройство" as device {
+        * id : uuid <<PK>>
+        --
+        * home_id : uuid <<FK>>
+        room_id : uuid <<FK>>
+        * model_id : uuid <<FK>>
+        kit_id : uuid <<FK>>
+        serial : text
+    }
+    entity "Модель устройства" as model {
+        * id : uuid <<PK>>
+        --
+        vendor : text
+        code : text
+        protocol : mqtt|http|partner
+    }
+    entity "Возможность" as capability {
+        * id : uuid <<PK>>
+        --
+        * model_id : uuid <<FK>>
+        code : text
+        kind : command|telemetry|state
+    }
+    entity "Комплект" as kit {
+        * id : uuid <<PK>>
+        --
+        name : text
+        * activation_code : text
+        status : stock|activated
+    }
+    entity "Команда" as command {
+        * id : uuid <<PK>>
+        --
+        * device_id : uuid <<FK>>
+        * capability_id : uuid <<FK>>
+        user_id : uuid
+        params : jsonb
+        status : pending|delivered|failed
+        source : user|heating|scenario
+        created_at : timestamptz
+    }
+    entity "Состояние устройства" as device_state {
+        * device_id : uuid <<PK,FK>>
+        --
+        online : boolean
+        last_seen : timestamptz
+        values : jsonb
+    }
+}
+
+database "База отопления\n«Управление отоплением»" as db_heating {
+    entity "Зона отопления" as zone {
+        * id : uuid <<PK>>
+        --
+        * home_id : uuid
+        * relay_device_id : uuid
+        * sensor_device_id : uuid
+        target_temp : numeric(5,2)
+        hysteresis : numeric(4,2)
+        mode : off|manual|auto
+    }
+    entity "История переключений" as switch_log {
+        * id : uuid <<PK>>
+        --
+        * zone_id : uuid <<FK>>
+        action : on|off
+        temp : numeric(5,2)
+        switched_at : timestamptz
+    }
+}
+
+database "База сценариев\n«Сценарии»" as db_scenarios {
+    entity "Сценарий" as scenario {
+        * id : uuid <<PK>>
+        --
+        * home_id : uuid
+        name : text
+        enabled : boolean
+        trigger_type : telemetry|state|schedule
+        trigger_params : jsonb
+        conditions : jsonb
+    }
+    entity "Действие сценария" as action {
+        * id : uuid <<PK>>
+        --
+        * scenario_id : uuid <<FK>>
+        * device_id : uuid
+        capability : text
+        params : jsonb
+        * position : int
+    }
+    entity "Журнал срабатываний" as run_log {
+        * id : uuid <<PK>>
+        --
+        * scenario_id : uuid <<FK>>
+        triggered_at : timestamptz
+        result : text
+    }
+}
+
+database "База временных рядов\n«Телеметрия»" as db_telemetry {
+    entity "Показание" as reading {
+        * device_id : uuid <<PK>>
+        * metric : text <<PK>>
+        * received_at : timestamptz <<PK>>
+        --
+        value : float8
+        unit : text
+    }
+}
+
+database "База видео\n«Видеонаблюдение»" as db_video {
+    entity "Камера" as camera {
+        * id : uuid <<PK>>
+        --
+        * home_id : uuid
+        name : text
+        rtsp_url : text
+    }
+    entity "Поток" as stream {
+        * camera_id : uuid <<PK,FK>>
+        --
+        protocol : webrtc|hls
+        path : text
+    }
+}
+
+village ||--o{ home : "дома"
+home ||--o{ room : "комнаты"
+home ||--o{ access : "права доступа"
+home ||--o{ device : "устройства"
+room |o--o{ device : "комната"
+model ||--o{ device : "модель"
+kit |o--o{ device : "из комплекта"
+model ||--o{ capability : "возможности"
+device ||--o{ command : "команды"
+capability ||--o{ command : "выполняет"
+device ||--|| device_state : "состояние"
+
+zone ||--o{ switch_log : "переключения"
+scenario ||--o{ action : "действия"
+scenario ||--o{ run_log : "срабатывания"
+camera ||--|| stream : "поток"
+
+account ||..o{ access #line:grey;text:grey : "кому"
+zone }o..|| home #line:grey;text:grey : "дом"
+zone }o..|| device #line:grey;text:grey : "реле и датчик"
+scenario }o..|| home #line:grey;text:grey : "дом"
+action }o..|| device #line:grey;text:grey : "устройство"
+reading }o..|| device #line:grey;text:grey : "устройство"
+camera }o..|| home #line:grey;text:grey : "дом"
+
+legend bottom
+  <b>Символ на конце линии</b>
+  ""ровно один        ||""
+  ""ноль или один     o|""
+  ""ноль или много    o{""
+  ""один или много    |{""
+  ● — обязательное поле; PK — первичный ключ, FK — внешний ключ.
+  Сплошная линия — внешний ключ внутри одной базы.
+  Пунктир — ссылка по идентификатору на сущность другой базы.
+endlegend
+@enduml

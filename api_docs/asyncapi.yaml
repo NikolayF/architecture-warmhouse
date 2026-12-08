@@ -1,0 +1,408 @@
+asyncapi: 2.6.0
+id: urn:warmhouse:events
+defaultContentType: application/json
+tags:
+  - name: kafka
+  - name: events
+info:
+  title: События между микросервисами «Тёплый дом»
+  version: 1.0.0
+  description: |
+    Контракт асинхронного обмена. Микросервисы не вызывают друг друга по REST,
+    а публикуют события в Kafka; каждый сервис читает только нужные ему темы.
+    REST API для пользователя и веб-приложения описан в `api/openapi.yaml`.
+
+    **Правила**
+
+    * Формат сообщения — JSON.
+    * В заголовках каждого сообщения — `event_id`, `event_type`, `occurred_at` и `producer`.
+      Сообщение может прийти повторно, поэтому подписчик обрабатывает каждый `event_id` один раз.
+    * Событие публикуется только после фиксации транзакции в базе сервиса (outbox),
+      поэтому подписчик никогда не узнает о команде, которая не была сохранена.
+
+servers:
+  kafka:
+    url: kafka:9092
+    protocol: kafka
+    description: Брокер событий
+
+channels:
+  devices.telemetry-received.v1:
+    description: Устройство прислало новое показание — например, температуру.
+    bindings:
+      kafka:
+        topic: devices.telemetry-received.v1
+        partitions: 6
+    publish:
+      operationId: publishTelemetryReceived
+      summary: Публикует «Управление устройствами»
+      message:
+        $ref: '#/components/messages/TelemetryReceived'
+    subscribe:
+      operationId: subscribeTelemetryReceived
+      summary: Читают «Телеметрия», «Управление отоплением», «Сценарии»
+      message:
+        $ref: '#/components/messages/TelemetryReceived'
+
+  devices.state-changed.v1:
+    description: Устройство вышло из сети или вернулось в сеть, изменило статус.
+    bindings:
+      kafka:
+        topic: devices.state-changed.v1
+        partitions: 6
+    publish:
+      operationId: publishDeviceStateChanged
+      summary: Публикует «Управление устройствами»
+      message:
+        $ref: '#/components/messages/DeviceStateChanged'
+    subscribe:
+      operationId: subscribeDeviceStateChanged
+      summary: Читают «Телеметрия», «Управление отоплением», «Сценарии»
+      message:
+        $ref: '#/components/messages/DeviceStateChanged'
+
+  devices.command-requested.v1:
+    description: Отопление или сценарий просят «Управление устройствами» выполнить команду.
+    bindings:
+      kafka:
+        topic: devices.command-requested.v1
+        partitions: 6
+    publish:
+      operationId: publishCommandRequested
+      summary: Публикуют «Управление отоплением» и «Сценарии»
+      message:
+        $ref: '#/components/messages/CommandRequested'
+    subscribe:
+      operationId: subscribeCommandRequested
+      summary: Читает «Управление устройствами»
+      message:
+        $ref: '#/components/messages/CommandRequested'
+
+  devices.command-completed.v1:
+    description: Команда устройству выполнена или провалена.
+    bindings:
+      kafka:
+        topic: devices.command-completed.v1
+        partitions: 6
+    publish:
+      operationId: publishCommandCompleted
+      summary: Публикует «Управление устройствами»
+      message:
+        $ref: '#/components/messages/CommandCompleted'
+    subscribe:
+      operationId: subscribeCommandCompleted
+      summary: Читают «Телеметрия» и «Сценарии»
+      message:
+        $ref: '#/components/messages/CommandCompleted'
+
+  devices.registry-changed.v1:
+    description: В реестре появилось устройство, изменилось или удалено. По этому событию «Сценарии» обновляют локальный каталог устройств.
+    bindings:
+      kafka:
+        topic: devices.registry-changed.v1
+        partitions: 6
+    publish:
+      operationId: publishRegistryChanged
+      summary: Публикует «Управление устройствами»
+      message:
+        $ref: '#/components/messages/RegistryChanged'
+    subscribe:
+      operationId: subscribeRegistryChanged
+      summary: Читает «Сценарии»
+      message:
+        $ref: '#/components/messages/RegistryChanged'
+
+components:
+  messages:
+    TelemetryReceived:
+      name: TelemetryReceived
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/EventHeaders'
+      payload:
+        $ref: '#/components/schemas/TelemetryReceived'
+      examples:
+        - name: Датчик прислал температуру
+          headers:
+            event_id: 9f8e7d6c-5b4a-4c3d-2e1f-0a9b8c7d6e5f
+            event_type: TelemetryReceived
+            occurred_at: '2026-12-08T17:59:58Z'
+            producer: device-management
+          payload:
+            device_id: 7c6b5a4f-3e2d-49c1-8b0a-998877665544
+            home_id: 1f0e2d3c-4b5a-4968-8777-66554433a211
+            metric: temperature
+            value: 21.4
+            unit: °C
+
+    DeviceStateChanged:
+      name: DeviceStateChanged
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/EventHeaders'
+      payload:
+        $ref: '#/components/schemas/DeviceStateChanged'
+      examples:
+        - name: Датчик вышел из сети
+          headers:
+            event_id: 4c3d2e1f-0a9b-4c8d-9e7f-6a5b4c3d2e1f
+            event_type: DeviceStateChanged
+            occurred_at: '2026-12-08T18:10:00Z'
+            producer: device-management
+          payload:
+            device_id: 7c6b5a4f-3e2d-49c1-8b0a-998877665544
+            home_id: 1f0e2d3c-4b5a-4968-8777-66554433a211
+            online: false
+            values: {}
+
+    CommandRequested:
+      name: CommandRequested
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/EventHeaders'
+      payload:
+        $ref: '#/components/schemas/CommandRequested'
+      examples:
+        - name: Терморегулятор просит включить реле
+          headers:
+            event_id: 2e1f0a9b-8c7d-4e6f-8a5b-4c3d2e1f0a9b
+            event_type: CommandRequested
+            occurred_at: '2026-12-08T18:00:05Z'
+            producer: heating
+          payload:
+            request_id: 2e1f0a9b-8c7d-4e6f-8a5b-4c3d2e1f0a9b
+            source: heating
+            source_id: 5d4c3b2a-1f0e-4a9b-8c7d-6e5f4a3b2c1d
+            device_id: a9b8c7d6-e5f4-4a3b-9c2d-1b2a39485761
+            capability: heating.switch
+            params:
+              state: 'on'
+
+    CommandCompleted:
+      name: CommandCompleted
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/EventHeaders'
+      payload:
+        $ref: '#/components/schemas/CommandCompleted'
+      examples:
+        - name: Устройство выполнило команду
+          headers:
+            event_id: 8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a
+            event_type: CommandCompleted
+            occurred_at: '2026-12-08T18:00:07Z'
+            producer: device-management
+          payload:
+            command_id: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+            device_id: a9b8c7d6-e5f4-4a3b-9c2d-1b2a39485761
+            home_id: 1f0e2d3c-4b5a-4968-8777-66554433a211
+            status: delivered
+            error: null
+            request_id: 2e1f0a9b-8c7d-4e6f-8a5b-4c3d2e1f0a9b
+        - name: Устройство не ответило
+          headers:
+            event_id: 0f1a2b3c-4d5e-4f6a-8b7c-9d0e1f2a3b4c
+            event_type: CommandCompleted
+            occurred_at: '2026-12-08T18:00:35Z'
+            producer: device-management
+          payload:
+            command_id: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+            device_id: a9b8c7d6-e5f4-4a3b-9c2d-1b2a39485761
+            home_id: 1f0e2d3c-4b5a-4968-8777-66554433a211
+            status: failed
+            error: Устройство не ответило за 30 секунд
+            request_id: null
+
+    RegistryChanged:
+      name: RegistryChanged
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/EventHeaders'
+      payload:
+        $ref: '#/components/schemas/RegistryChanged'
+      examples:
+        - name: Пользователь активировал комплект с датчиком
+          headers:
+            event_id: 7a8b9c0d-1e2f-4a3b-9c4d-5e6f7a8b9c0d
+            event_type: RegistryChanged
+            occurred_at: '2026-12-08T12:30:00Z'
+            producer: device-management
+          payload:
+            change: created
+            device_id: 7c6b5a4f-3e2d-49c1-8b0a-998877665544
+            home_id: 1f0e2d3c-4b5a-4968-8777-66554433a211
+            model_id: 2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e
+            capabilities:
+              - temperature
+
+  schemas:
+    EventHeaders:
+      type: object
+      required: [event_id, event_type, occurred_at, producer]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+          description: Уникальный номер события. По нему подписчик отбрасывает повтор
+          example: 9f8e7d6c-5b4a-4c3d-2e1f-0a9b8c7d6e5f
+        event_type:
+          type: string
+          description: Имя события, совпадает с последней частью имени темы без версии
+          example: TelemetryReceived
+        occurred_at:
+          type: string
+          format: date-time
+          description: Когда событие произошло
+          example: '2026-12-08T17:59:58Z'
+        producer:
+          type: string
+          description: Сервис, который опубликовал событие
+          example: device-management
+
+    TelemetryReceived:
+      type: object
+      description: Получено показание устройства
+      required: [device_id, home_id, metric, value]
+      properties:
+        device_id:
+          type: string
+          format: uuid
+          example: 7c6b5a4f-3e2d-49c1-8b0a-998877665544
+        home_id:
+          type: string
+          format: uuid
+          description: Дом, в котором стоит устройство. Подписчикам не нужно запрашивать его в «Управлении устройствами»
+          example: 1f0e2d3c-4b5a-4968-8777-66554433a211
+        metric:
+          type: string
+          example: temperature
+        value:
+          type: number
+          example: 21.4
+        unit:
+          type: string
+          example: °C
+
+    DeviceStateChanged:
+      type: object
+      description: Устройство изменило статус
+      required: [device_id, home_id, online]
+      properties:
+        device_id:
+          type: string
+          format: uuid
+          example: 7c6b5a4f-3e2d-49c1-8b0a-998877665544
+        home_id:
+          type: string
+          format: uuid
+          example: 1f0e2d3c-4b5a-4968-8777-66554433a211
+        online:
+          type: boolean
+          example: false
+        values:
+          type: object
+          description: Какие статусы изменились. Пусто, если изменился только статус сети
+          additionalProperties: true
+          example: {}
+
+    CommandRequested:
+      type: object
+      description: Запрошена команда устройству
+      required: [request_id, source, device_id, capability]
+      properties:
+        request_id:
+          type: string
+          format: uuid
+          description: Идентификатор запроса. По нему «Управление устройствами» не выполняет одну команду дважды
+          example: 2e1f0a9b-8c7d-4e6f-8a5b-4c3d2e1f0a9b
+        source:
+          type: string
+          description: Кто запросил команду
+          enum: [heating, scenario]
+          example: heating
+        source_id:
+          type: string
+          format: uuid
+          description: Идентификатор зоны отопления или срабатывания сценария — чтобы связать результат с причиной
+          example: 5d4c3b2a-1f0e-4a9b-8c7d-6e5f4a3b2c1d
+        device_id:
+          type: string
+          format: uuid
+          example: a9b8c7d6-e5f4-4a3b-9c2d-1b2a39485761
+        capability:
+          type: string
+          description: Код команды из списка возможностей модели устройства
+          example: heating.switch
+        params:
+          type: object
+          additionalProperties: true
+          example:
+            state: 'on'
+
+    CommandCompleted:
+      type: object
+      description: Выполнена команда устройству
+      required: [command_id, device_id, home_id, status]
+      properties:
+        command_id:
+          type: string
+          format: uuid
+          description: Идентификатор команды, который «Управление устройствами» вернуло в ответ на REST-запрос
+          example: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+        device_id:
+          type: string
+          format: uuid
+          example: a9b8c7d6-e5f4-4a3b-9c2d-1b2a39485761
+        home_id:
+          type: string
+          format: uuid
+          example: 1f0e2d3c-4b5a-4968-8777-66554433a211
+        status:
+          type: string
+          description: 'delivered — устройство выполнило команду, failed — не выполнило или не ответило в срок'
+          enum: [delivered, failed]
+          example: delivered
+        error:
+          type: string
+          nullable: true
+          description: Причина отказа. `null`, если команда выполнена
+          example: Устройство не ответило за 30 секунд
+        request_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Идентификатор запроса из события `CommandRequested`. `null`, если команду отправил пользователь через REST
+          example: 2e1f0a9b-8c7d-4e6f-8a5b-4c3d2e1f0a9b
+
+    RegistryChanged:
+      type: object
+      description: Изменился реестр устройств
+      required: [change, device_id, home_id]
+      properties:
+        change:
+          type: string
+          description: Что произошло с устройством
+          enum: [created, updated, deleted]
+          example: created
+        device_id:
+          type: string
+          format: uuid
+          example: 7c6b5a4f-3e2d-49c1-8b0a-998877665544
+        home_id:
+          type: string
+          format: uuid
+          example: 1f0e2d3c-4b5a-4968-8777-66554433a211
+        model_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Модель устройства. `null` при удалении
+          example: 2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e
+        capabilities:
+          type: array
+          description: Возможности модели — какие команды и метрики поддерживает устройство
+          items:
+            type: string
+          example:
+            - temperature
+            - heating.switch
