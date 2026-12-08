@@ -1,0 +1,95 @@
+@startuml
+title Диаграмма классов: терморегулятор (микросервис «Управление отоплением»)
+
+skinparam classAttributeIconSize 0
+left to right direction
+
+package "Домен" {
+    class HeatingZone <<aggregate root>> {
+        +ID: uuid
+        +HomeID: uuid
+        +RelayDeviceID: uuid
+        +SensorDeviceID: uuid
+        +Target: Temperature
+        +Hysteresis: Temperature
+        +Mode: HeatingMode
+        +SetTarget(t Temperature)
+        +SwitchMode(m HeatingMode)
+    }
+
+    class Temperature <<value object>> {
+        +Value: float64
+        +Unit: string
+        +IsBelow(t Temperature): bool
+    }
+
+    enum HeatingMode {
+        OFF
+        MANUAL
+        AUTO
+    }
+
+    enum HeaterAction {
+        TURN_ON
+        TURN_OFF
+        KEEP
+    }
+
+    class ThermostatRegulator <<domain service>> {
+        +Decide(zone HeatingZone,
+        \tcurrent Temperature): HeaterAction
+    }
+
+    interface HeatingZoneRepository <<port>> {
+        +FindBySensorID(sensorID uuid): HeatingZone
+        +Save(zone HeatingZone)
+    }
+
+    interface DeviceEventPublisher <<port>> {
+        +PublishCommandRequest(deviceID uuid,
+        \tcapability string, params map)
+    }
+}
+
+package "Приложение" {
+    class HeatingService {
+        +SetTarget(zoneID uuid, t Temperature)
+        +HandleTemperature(r TemperatureReading)
+    }
+}
+
+package "Адаптеры" {
+    class HeatingAPI <<REST, Gin>> {
+        +PutTarget(zoneID uuid)
+        +PutMode(zoneID uuid)
+    }
+    class KafkaTelemetryConsumer <<Kafka consumer>>
+    class KafkaCommandPublisher <<outbox, Kafka producer>>
+    class PostgresZoneRepository <<PostgreSQL>>
+}
+
+note right of HeatingZone
+  Зона отопления: одно реле
+  и один датчик температуры
+end note
+
+note bottom of ThermostatRegulator
+  Чистая бизнес-логика без внешних зависимостей:
+  включает нагрев, когда температура ниже
+  заданной
+end note
+
+HeatingZone *-- "1" Temperature
+HeatingZone *-- "1" HeatingMode
+ThermostatRegulator ..> HeatingZone : решает для
+ThermostatRegulator ..> HeaterAction : возвращает
+
+HeatingService ..> HeatingZoneRepository
+HeatingService ..> DeviceEventPublisher
+HeatingService ..> ThermostatRegulator : вызывает
+
+PostgresZoneRepository ..|> HeatingZoneRepository
+KafkaCommandPublisher ..|> DeviceEventPublisher
+HeatingAPI ..> HeatingService : вызывает
+KafkaTelemetryConsumer ..> HeatingService : передаёт показания
+@enduml

@@ -1,0 +1,83 @@
+@startuml
+title Диаграмма классов: соединение с устройствами (микросервис «Управление устройствами»)
+
+skinparam classAttributeIconSize 0
+left to right direction
+
+interface ProtocolAdapter <<strategy>> {
+    +Start(ctx Context)
+    +Send(device Device, command DeviceCommand): error
+    +OnFrame(raw []byte): []CanonicalEvent
+}
+
+class MQTTAdapter {
+    +Topics(device Device): []string
+}
+
+class HTTPPollingAdapter {
+    +PollInterval: Duration
+}
+
+class PartnerCloudAdapter {
+    +BaseURL: string
+}
+
+interface PayloadParser <<strategy>> {
+    +Parse(raw []byte, model DeviceModel): []Reading
+}
+
+class ModelDrivenParser {
+    +Mapping(model DeviceModel): FieldMap
+}
+
+class CanonicalEvent <<value object>> {
+    +DeviceID: uuid
+    +Type: TelemetryReceived | StateChanged | CommandCompleted
+    +Payload: Reading | State | Result
+    +ReceivedAt: time
+}
+
+class DeviceModel {
+    +Code: string
+    +Vendor: string
+    +Capabilities: []Capability
+    +TelemetrySchema: FieldMap
+}
+
+class AdapterRegistry {
+    +ForModel(model DeviceModel): ProtocolAdapter
+}
+
+class DeviceAuthenticator {
+    +Verify(credentials DeviceCredentials): DeviceIdentity
+}
+
+note bottom of ProtocolAdapter
+  По системе идут только единые события.
+end note
+
+note bottom of HTTPPollingAdapter
+  Опрос по HTTP, как в монолите:
+  так подключены существующие модули отопления
+end note
+
+note bottom of AdapterRegistry
+  Новое устройство партнёра по уже поддержанному
+  протоколу — это новая запись в каталоге моделей,
+  без нового кода
+end note
+
+ProtocolAdapter <|.. MQTTAdapter
+ProtocolAdapter <|.. HTTPPollingAdapter
+ProtocolAdapter <|.. PartnerCloudAdapter
+PayloadParser <|.. ModelDrivenParser
+
+ProtocolAdapter ..> PayloadParser : использует
+ProtocolAdapter ..> CanonicalEvent : создаёт
+ProtocolAdapter ..> DeviceAuthenticator : при подключении
+
+AdapterRegistry o-- "*" ProtocolAdapter
+AdapterRegistry ..> DeviceModel : выбирает по модели
+
+ModelDrivenParser ..> DeviceModel : читает схему
+@enduml

@@ -1,0 +1,38 @@
+@startuml
+title Компоненты микросервиса «Управление отоплением»
+
+top to bottom direction
+
+!includeurl https://raw.githubusercontent.com/RicardoNiepel/C4-PlantUML/master/C4_Component.puml
+
+Container(gw, "API Gateway", "Запросы веб-приложения")
+ContainerQueue(kafka, "Брокер событий", "Kafka")
+
+System_Boundary(svc, "Микросервис «Управление отоплением»") {
+
+    Container_Boundary(app, "Сервис отопления") {
+        Component(api, "API отопления", "Go, REST", "Зоны отопления: связать реле и датчик, задать целевую температуру и режим")
+        Component(settings, "Настройки отопления", "Go", "Зоны отопления, целевые температуры и режимы")
+        Component(consumer, "Приёмник показаний", "Go", "Читает температуру и статусы устройств из брокера")
+        Component(thermostat, "Терморегулятор", "Go", "Следит за температурой в зоне и решает, включать ли нагрев (с гистерезисом)")
+        Component(outbox, "Издатель событий (Outbox)", "Go", "Публикует запросы команд для реле отопления")
+    }
+
+    ContainerDb(db, "База отопления", "PostgreSQL", "Зоны отопления, настройки, история переключений, outbox")
+}
+
+Rel(gw, api, "Задаёт температуру и режим", "REST/JSON")
+Rel(kafka, consumer, "Температура и статусы устройств", "Kafka")
+Rel(outbox, kafka, "Запросы команд отопления", "Kafka")
+
+Rel(api, settings, "Читает и изменяет зоны")
+Rel(consumer, thermostat, "Текущая температура по зоне")
+Rel(thermostat, settings, "Целевая температура и режим")
+Rel(thermostat, outbox, "Включить или отключить нагрев")
+
+Rel(settings, db, "Настройки зон")
+Rel(thermostat, db, "История переключений")
+Rel(outbox, db, "Читает outbox")
+
+LAYOUT_WITH_LEGEND()
+@enduml

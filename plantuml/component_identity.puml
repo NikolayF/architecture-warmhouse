@@ -1,0 +1,31 @@
+@startuml
+title Компоненты «Пользователи и доступы»
+
+top to bottom direction
+
+!includeurl https://raw.githubusercontent.com/RicardoNiepel/C4-PlantUML/master/C4_Component.puml
+
+Container(gw, "API Gateway", "Прокси для регистрации и входа, проверка JWT")
+
+Boundary(svc, "Аутентификация", "готовый компонент") {
+
+    Container_Boundary(idp, "Пользователи и доступы") {
+        Component(oidc, "OIDC-провайдер", "Готовое решение", "Самостоятельная регистрация, вход и обновление токенов")
+        Component(tokens, "Сервис токенов", "Готовое решение", "Выпускает JWT и отдаёт публичные ключи для проверки подписи")
+        Component(roles, "Управление ролями", "Готовое решение", "Роли: пользователь, сотрудник поддержки, менеджер")
+    }
+
+    ContainerDb(db, "База пользователей", "PostgreSQL", "Учётные записи, роли, сессии")
+}
+
+Rel(gw, oidc, "Регистрация и вход", "OIDC")
+Rel(gw, tokens, "Проверяет JWT по ключам", "JWKS")
+
+Rel(oidc, roles, "Назначает роли при регистрации")
+Rel(oidc, tokens, "Выпуск токена после входа")
+
+Rel(oidc, db, "Учётные записи и сессии", "SQL")
+Rel(roles, db, "Роли", "SQL")
+
+LAYOUT_WITH_LEGEND()
+@enduml

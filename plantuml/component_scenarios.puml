@@ -1,0 +1,41 @@
+@startuml
+title Компоненты микросервиса «Сценарии»
+
+top to bottom direction
+
+!includeurl https://raw.githubusercontent.com/RicardoNiepel/C4-PlantUML/master/C4_Component.puml
+
+Container(gw, "API Gateway", "Запросы веб-приложения")
+ContainerQueue(kafka, "Брокер событий", "Kafka", "")
+
+System_Boundary(svc, "Микросервис «Сценарии»") {
+
+    Container_Boundary(app, "Сервис сценариев") {
+        Component(api, "API сценариев", "Go, REST", "Создание, изменение и включение сценариев: триггеры, условия, действия")
+        Component(validator, "Проверка сценариев", "Go", "Проверяет, что устройства поддерживают выбранные триггеры и действия")
+        Component(projection, "Каталог устройств", "Go", "Локальная копия устройств, их возможностей и состояний; обновляется событиями")
+        Component(store, "Хранилище сценариев", "Go", "Сценарии и журнал срабатываний")
+        Component(engine, "Движок правил", "Go", "Держит активные сценарии в памяти; срабатывает по событиям устройств и по таймерам, проверяет условия")
+        Component(executor, "Исполнитель действий", "Go", "Формирует запросы команд для устройств и публикует их через outbox")
+    }
+
+    ContainerDb(db, "База сценариев", "PostgreSQL", "Сценарии, журнал срабатываний, outbox")
+}
+
+Rel(gw, api, "Создаёт и включает сценарии", "REST/JSON")
+Rel(kafka, engine, "События устройств", "Kafka")
+Rel(kafka, projection, "Изменения в реестре устройств", "Kafka")
+Rel(executor, kafka, "Запросы команд по сценариям", "Kafka")
+
+Rel(api, validator, "Новый сценарий")
+Rel(validator, projection, "Возможности и состояние устройств")
+Rel(api, store, "Сохраняет сценарий")
+Rel(store, engine, "Активные сценарии")
+Rel(engine, executor, "Действия сценария")
+Rel(engine, store, "Запись в журнал срабатываний")
+
+Rel(store, db, "Сценарии и журнал", "SQL")
+Rel(executor, db, "Команды в outbox", "SQL")
+
+LAYOUT_WITH_LEGEND()
+@enduml

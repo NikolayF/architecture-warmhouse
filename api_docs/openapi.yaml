@@ -1,0 +1,986 @@
+openapi: 3.0.3
+info:
+  title: API микросервисов «Тёплый дом»
+  version: 1.0.0
+  description: |
+    Пять ключевых эндпоинтов REST API для микросервисов «Управление устройствами»,
+    «Управление отоплением», «Сценарии» и «Телеметрия». Остальные операции
+    оформляются по тем же правилам.
+
+    **Общие правила**
+
+    * Формат — JSON, версия в пути: `/api/v1`.
+    * Аутентификация — JWT от Keycloak в заголовке `Authorization: Bearer <токен>`.
+    * Права проверяются по дому: пользователь работает только с объектами своих домов,
+      сотрудник поддержки и менеджер — с любыми.
+    * Ошибки возвращаются в формате RFC 7807 (`application/problem+json`).
+    * Команда устройству выполняется асинхронно: сервис сразу отвечает `202 Accepted`,
+      а итог приходит событием `devices.command-completed.v1`
+      (контракт событий — `api/asyncapi.yaml`).
+
+servers:
+  - url: /api/v1
+    description: API Gateway — единая точка входа
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Управление устройствами
+    description: Реестр устройств, их состояние и команды им
+  - name: Управление отоплением
+    description: Зоны отопления и целевая температура
+  - name: Сценарии
+    description: Пользовательские сценарии автоматизации
+  - name: Телеметрия
+    description: История показаний устройств
+
+paths:
+  /devices/{device_id}:
+    get:
+      tags:
+        - Управление устройствами
+      summary: Получить информацию об устройстве
+      description: |
+        Возвращает устройство вместе с его текущим состоянием. Состояние обновляет
+        сам сервис, когда устройство выходит на связь или отвечает на команду,
+        поэтому отдельного эндпоинта на обновление состояния нет.
+      operationId: getDevice
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      responses:
+        '200':
+          description: Устройство найдено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
+              examples:
+                temperatureSensor:
+                  summary: Датчик температуры в спальне
+                  value:
+                    id: 7c6b5a4f-3e2d-49c1-8b0a-998877665544
+                    home_id: 1f0e2d3c-4b5a-4968-8777-66554433a211
+                    room_id: 0a1b2c3d-4e5f-4a6b-8c7d-6e5f4a3b2c1d
+                    model_id: 2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e
+                    kit_id: null
+                    serial: TH-000123
+                    name: Датчик в спальне
+                    state:
+                      online: true
+                      last_seen: '2026-12-08T17:59:58Z'
+                      values:
+                        temperature: 21.4
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /devices/{device_id}/commands:
+    post:
+      tags:
+        - Управление устройствами
+      summary: Отправить команду устройству
+      description: |
+        Создаёт команду и сразу отвечает `202 Accepted`. Команда попадает в очередь
+        (outbox) и уходит устройству, а итог (`delivered` или `failed`) приходит
+        событием `devices.command-completed.v1`.
+
+        Заголовок `Idempotency-Key` защищает от повтора: повторный запрос с тем же
+        ключом не создаёт вторую команду.
+      operationId: createCommand
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommandCreate'
+            examples:
+              heatingOn:
+                summary: Включить реле отопления
+                value:
+                  capability: heating.switch
+                  params:
+                    state: 'on'
+              setTargetTemp:
+                summary: Задать уставку терморегулятору
+                value:
+                  capability: thermostat.target
+                  params:
+                    target_temp: 22.5
+      responses:
+        '202':
+          description: Команда принята и поставлена в очередь
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+              examples:
+                pending:
+                  summary: Команда принята, ждёт отправки
+                  value:
+                    id: b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6f
+                    device_id: a9b8c7d6-e5f4-4a3b-9c2d-1b2a39485761
+                    capability: heating.switch
+                    params:
+                      state: 'on'
+                    status: pending
+                    source: user
+                    user_id: e1a2b3c4-d5f6-4a7b-8c9d-0e1f2a3b4c5d
+                    created_at: '2026-12-08T18:05:05Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /heating-zones/{zone_id}:
+    patch:
+      tags:
+        - Управление отоплением
+      summary: Задать целевую температуру зоны отопления
+      description: |
+        Обновляет настройки зоны отопления. В режиме `auto` терморегулятор включает
+        и отключает реле зоны, удерживая температуру в пределах целевой
+        с учётом гистерезиса.
+      operationId: updateHeatingZone
+      parameters:
+        - $ref: '#/components/parameters/ZoneId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HeatingZoneUpdate'
+            examples:
+              warmer:
+                summary: Поднять температуру до 22,5 °C
+                value:
+                  target_temp: 22.5
+              manual:
+                summary: Перевести зону в ручной режим
+                value:
+                  mode: manual
+      responses:
+        '200':
+          description: Зона обновлена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HeatingZone'
+              examples:
+                bedroom:
+                  summary: Спальня, автоматический режим
+                  value:
+                    id: 5d4c3b2a-1f0e-4a9b-8c7d-6e5f4a3b2c1d
+                    home_id: 1f0e2d3c-4b5a-4968-8777-66554433a211
+                    name: Спальня
+                    relay_device_id: a9b8c7d6-e5f4-4a3b-9c2d-1b2a39485761
+                    sensor_device_id: 7c6b5a4f-3e2d-49c1-8b0a-998877665544
+                    target_temp: 22.5
+                    hysteresis: 0.5
+                    mode: auto
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /homes/{home_id}/scenarios:
+    post:
+      tags:
+        - Сценарии
+      summary: Создать сценарий
+      description: |
+        Создаёт сценарий из триггера, необязательного условия и действий.
+        Сервис проверяет по каталогу моделей, что устройства поддерживают
+        выбранные триггер и действия. Если хотя бы одно действие не поддерживается,
+        сценарий не сохраняется, а ответ `422` содержит список ошибок.
+      operationId: createScenario
+      parameters:
+        - $ref: '#/components/parameters/HomeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScenarioCreate'
+            examples:
+              warmIfCold:
+                summary: Стало холоднее 18 °C — включить отопление
+                value:
+                  name: Тепло, если стало холодно
+                  enabled: true
+                  trigger:
+                    type: telemetry
+                    device_id: 7c6b5a4f-3e2d-49c1-8b0a-998877665544
+                    metric: temperature
+                    operator: lt
+                    value: 18
+                  condition: null
+                  actions:
+                    - device_id: a9b8c7d6-e5f4-4a3b-9c2d-1b2a39485761
+                      capability: heating.switch
+                      params:
+                        state: 'on'
+      responses:
+        '201':
+          description: Сценарий создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scenario'
+              examples:
+                saved:
+                  summary: Сохранённый сценарий
+                  value:
+                    id: 3e4f5a6b-7c8d-4e9f-9a1b-2c3d4e5f6a7b
+                    home_id: 1f0e2d3c-4b5a-4968-8777-66554433a211
+                    name: Тепло, если стало холодно
+                    enabled: true
+                    trigger:
+                      type: telemetry
+                      device_id: 7c6b5a4f-3e2d-49c1-8b0a-998877665544
+                      metric: temperature
+                      operator: lt
+                      value: 18
+                    condition: null
+                    actions:
+                      - id: 6b5c4d3e-2f1a-4b8c-9d0e-8f7a6b5c4d3e
+                        device_id: a9b8c7d6-e5f4-4a3b-9c2d-1b2a39485761
+                        capability: heating.switch
+                        params:
+                          state: 'on'
+                        position: 1
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /devices/{device_id}/telemetry:
+    get:
+      tags:
+        - Телеметрия
+      summary: Получить историю показаний устройства
+      description: |
+        Возвращает ряд показаний по одной метрике. По умолчанию — последние 24 часа
+        с почасовым усреднением. При `interval=raw` возвращаются показания как есть,
+        без агрегации.
+      operationId: getTelemetry
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+        - $ref: '#/components/parameters/Metric'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - $ref: '#/components/parameters/Interval'
+      responses:
+        '200':
+          description: Ряд показаний
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetrySeries'
+              examples:
+                hourly:
+                  summary: Почасовые средние за вечер
+                  value:
+                    device_id: 7c6b5a4f-3e2d-49c1-8b0a-998877665544
+                    metric: temperature
+                    unit: °C
+                    interval: 1h
+                    points:
+                      - time: '2026-12-08T16:00:00Z'
+                        avg: 20.9
+                        min: 20.6
+                        max: 21.2
+                      - time: '2026-12-08T17:00:00Z'
+                        avg: 21.1
+                        min: 20.8
+                        max: 21.4
+                raw:
+                  summary: Показания как есть
+                  value:
+                    device_id: 7c6b5a4f-3e2d-49c1-8b0a-998877665544
+                    metric: temperature
+                    unit: °C
+                    interval: raw
+                    points:
+                      - time: '2026-12-08T17:58:58Z'
+                        value: 21.4
+                      - time: '2026-12-08T17:59:58Z'
+                        value: 21.4
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT, который выпустил Keycloak после входа пользователя
+
+  parameters:
+    DeviceId:
+      name: device_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    HomeId:
+      name: home_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    ZoneId:
+      name: zone_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Уникальный ключ команды, его придумывает клиент
+      schema:
+        type: string
+        maxLength: 128
+        example: 4f3e2d1c-0b9a-8c7d-6e5f-4d3c2b1a0f9e
+    Metric:
+      name: metric
+      in: query
+      required: true
+      description: Название метрики из возможностей модели устройства
+      schema:
+        type: string
+        example: temperature
+    From:
+      name: from
+      in: query
+      required: false
+      description: Начало интервала. По умолчанию — сутки назад
+      schema:
+        type: string
+        format: date-time
+      example: '2026-12-07T18:00:00Z'
+    To:
+      name: to
+      in: query
+      required: false
+      description: Конец интервала. По умолчанию — текущий момент
+      schema:
+        type: string
+        format: date-time
+      example: '2026-12-08T18:00:00Z'
+    Interval:
+      name: interval
+      in: query
+      required: false
+      description: Шаг агрегации ряда
+      schema:
+        type: string
+        enum: [raw, 1h, 1d]
+        default: 1h
+
+  responses:
+    BadRequest:
+      description: Запрос не проходит проверку — неверный формат или значения полей
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            missingField:
+              value:
+                type: https://api.warmhouse.example/problems/validation
+                title: Ошибка проверки
+                status: 400
+                detail: Поле target_temp обязательно и должно быть числом
+                instance: /api/v1/heating-zones/5d4c3b2a-1f0e-4a9b-8c7d-6e5f4a3b2c1d
+    Forbidden:
+      description: Нет прав на дом, к которому относится объект
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            notMember:
+              value:
+                type: https://api.warmhouse.example/problems/forbidden
+                title: Доступ запрещён
+                status: 403
+                detail: Пользователь не имеет доступа к дому 1f0e2d3c-4b5a-4968-8777-66554433a211
+                instance: /api/v1/devices/7c6b5a4f-3e2d-49c1-8b0a-998877665544
+    NotFound:
+      description: Объект не найден
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            deviceNotFound:
+              value:
+                type: https://api.warmhouse.example/problems/not-found
+                title: Не найдено
+                status: 404
+                detail: Устройство 7c6b5a4f-3e2d-49c1-8b0a-998877665544 не найдено
+                instance: /api/v1/devices/7c6b5a4f-3e2d-49c1-8b0a-998877665544
+            zoneNotFound:
+              value:
+                type: https://api.warmhouse.example/problems/not-found
+                title: Не найдено
+                status: 404
+                detail: Зона отопления 5d4c3b2a-1f0e-4a9b-8c7d-6e5f4a3b2c1d не найдена
+                instance: /api/v1/heating-zones/5d4c3b2a-1f0e-4a9b-8c7d-6e5f4a3b2c1d
+    Conflict:
+      description: Команда не может быть принята в текущем состоянии устройства
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            offline:
+              value:
+                type: https://api.warmhouse.example/problems/device-offline
+                title: Устройство не в сети
+                status: 409
+                detail: Устройство 7c6b5a4f-3e2d-49c1-8b0a-998877665544 не в сети, команда не принята
+                instance: /api/v1/devices/7c6b5a4f-3e2d-49c1-8b0a-998877665544/commands
+    Unprocessable:
+      description: Запрос корректен по формату, но бизнес-проверка не пройдена
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            unsupportedCapability:
+              summary: Модель устройства не поддерживает команду
+              value:
+                type: https://api.warmhouse.example/problems/unsupported-capability
+                title: Команда не поддерживается
+                status: 422
+                detail: Модель устройства 2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e не имеет команды heating.switch
+                instance: /api/v1/devices/7c6b5a4f-3e2d-49c1-8b0a-998877665544/commands
+            targetOutOfRange:
+              summary: Температура вне допустимого диапазона
+              value:
+                type: https://api.warmhouse.example/problems/out-of-range
+                title: Значение вне диапазона
+                status: 422
+                detail: Целевая температура должна быть от 5 до 35 °C
+                instance: /api/v1/heating-zones/5d4c3b2a-1f0e-4a9b-8c7d-6e5f4a3b2c1d
+    ServerError:
+      description: Внутренняя ошибка сервера
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            database:
+              value:
+                type: https://api.warmhouse.example/problems/internal
+                title: Внутренняя ошибка сервера
+                status: 500
+                detail: Не удалось сохранить команду. Повторите запрос позже
+                instance: /api/v1/devices/7c6b5a4f-3e2d-49c1-8b0a-998877665544/commands
+
+  schemas:
+    UUID:
+      type: string
+      format: uuid
+      example: 7c6b5a4f-3e2d-49c1-8b0a-998877665544
+
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+          description: Ссылка на описание типа ошибки
+          example: https://api.warmhouse.example/problems/not-found
+        title:
+          type: string
+          description: Короткое название ошибки
+          example: Не найдено
+        status:
+          type: integer
+          description: HTTP-код ответа
+          example: 404
+        detail:
+          type: string
+          description: Что именно произошло, текст для человека
+          example: Устройство 7c6b5a4f-3e2d-49c1-8b0a-998877665544 не найдено
+        instance:
+          type: string
+          description: Путь запроса, к которому относится ошибка
+          example: /api/v1/devices/7c6b5a4f-3e2d-49c1-8b0a-998877665544
+
+    DeviceState:
+      type: object
+      description: Текущее состояние устройства
+      required: [online]
+      properties:
+        online:
+          type: boolean
+          description: Устройство в сети
+          example: true
+        last_seen:
+          type: string
+          format: date-time
+          description: Когда устройство последний раз выходило на связь
+          example: '2026-12-08T17:59:58Z'
+        values:
+          type: object
+          description: Последние значения и статусы, которые сообщило устройство
+          additionalProperties: true
+          example:
+            temperature: 21.4
+
+    Device:
+      type: object
+      required: [id, home_id, model_id, serial, name, state]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        home_id:
+          $ref: '#/components/schemas/UUID'
+        room_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Комната, в которой установлено устройство. `null` — устройство относится к дому в целом
+          example: 0a1b2c3d-4e5f-4a6b-8c7d-6e5f4a3b2c1d
+        model_id:
+          allOf:
+            - $ref: '#/components/schemas/UUID'
+          description: Модель устройства — определяет протокол и возможности
+          example: 2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e
+        kit_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Комплект, с которым устройство попало к пользователю. `null` — устройство подключали отдельно
+          example: null
+        serial:
+          type: string
+          description: Серийный номер устройства
+          example: TH-000123
+        name:
+          type: string
+          description: Название, которое дал пользователь
+          example: Датчик в спальне
+        state:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/DeviceState'
+          description: Текущее состояние. `null` — устройство ещё ни разу не выходило на связь
+
+    CommandCreate:
+      type: object
+      required: [capability]
+      properties:
+        capability:
+          type: string
+          description: Код команды из списка возможностей модели устройства
+          example: heating.switch
+        params:
+          type: object
+          description: Параметры команды. Состав зависит от команды
+          additionalProperties: true
+          example:
+            state: 'on'
+
+    Command:
+      type: object
+      required: [id, device_id, capability, status, source, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        device_id:
+          $ref: '#/components/schemas/UUID'
+        capability:
+          type: string
+          example: heating.switch
+        params:
+          type: object
+          additionalProperties: true
+          example:
+            state: 'on'
+        status:
+          type: string
+          description: 'pending — ждёт отправки, delivered — устройство выполнило, failed — не выполнена или истёк таймаут'
+          enum: [pending, delivered, failed]
+          example: pending
+        source:
+          type: string
+          description: Кто отправил команду
+          enum: [user, heating, scenario]
+          example: user
+        user_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Пользователь, отправивший команду. `null` — команду отправил отопление или сценарий
+          example: e1a2b3c4-d5f6-4a7b-8c9d-0e1f2a3b4c5d
+        created_at:
+          type: string
+          format: date-time
+          example: '2026-12-08T18:00:05Z'
+
+    HeatingZoneUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        target_temp:
+          type: number
+          format: float
+          description: Целевая температура, °C
+          minimum: 5
+          maximum: 35
+          example: 22.5
+        hysteresis:
+          type: number
+          format: float
+          description: Гистерезис терморегулятора, °C
+          minimum: 0.1
+          maximum: 5
+          example: 0.5
+        mode:
+          type: string
+          description: 'off — отопление выключено, manual — реле управляется вручную, auto — терморегулятор держит целевую температуру'
+          enum: ['off', 'manual', 'auto']
+          example: auto
+
+    HeatingZone:
+      type: object
+      required: [id, home_id, name, relay_device_id, sensor_device_id, target_temp, hysteresis, mode]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        home_id:
+          $ref: '#/components/schemas/UUID'
+        name:
+          type: string
+          example: Спальня
+        relay_device_id:
+          allOf:
+            - $ref: '#/components/schemas/UUID'
+          description: Устройство-реле, которое включает и отключает нагрев
+          example: a9b8c7d6-e5f4-4a3b-9c2d-1b2a39485761
+        sensor_device_id:
+          allOf:
+            - $ref: '#/components/schemas/UUID'
+          description: Датчик температуры, по которому работает терморегулятор
+          example: 7c6b5a4f-3e2d-49c1-8b0a-998877665544
+        target_temp:
+          type: number
+          format: float
+          example: 22.5
+        hysteresis:
+          type: number
+          format: float
+          example: 0.5
+        mode:
+          type: string
+          enum: ['off', 'manual', 'auto']
+          example: auto
+
+    Trigger:
+      description: Событие, по которому сценарий запускается
+      required: [type]
+      discriminator:
+        propertyName: type
+        mapping:
+          telemetry: '#/components/schemas/TelemetryTrigger'
+          state: '#/components/schemas/StateTrigger'
+          schedule: '#/components/schemas/ScheduleTrigger'
+      oneOf:
+        - $ref: '#/components/schemas/TelemetryTrigger'
+        - $ref: '#/components/schemas/StateTrigger'
+        - $ref: '#/components/schemas/ScheduleTrigger'
+
+    TelemetryTrigger:
+      type: object
+      description: Показание устройства пересекло порог
+      required: [type, device_id, metric, operator, value]
+      properties:
+        type:
+          type: string
+          enum: [telemetry]
+        device_id:
+          $ref: '#/components/schemas/UUID'
+        metric:
+          type: string
+          example: temperature
+        operator:
+          type: string
+          enum: [lt, lte, gt, gte, eq]
+          description: 'lt — меньше, lte — не больше, gt — больше, gte — не меньше, eq — равно'
+          example: lt
+        value:
+          type: number
+          example: 18
+
+    StateTrigger:
+      type: object
+      description: Устройство изменило статус или сообщило событие
+      required: [type, device_id, state]
+      properties:
+        type:
+          type: string
+          enum: [state]
+        device_id:
+          $ref: '#/components/schemas/UUID'
+        state:
+          type: string
+          example: opened
+
+    ScheduleTrigger:
+      type: object
+      description: Наступило время по расписанию
+      required: [type, cron]
+      properties:
+        type:
+          type: string
+          enum: [schedule]
+        cron:
+          type: string
+          description: Расписание в формате cron
+          example: 0 18 * * *
+
+    Condition:
+      description: 'Необязательное условие: сценарий сработает, только если условие истинно. Условия вкладываются друг в друга'
+      required: [type]
+      discriminator:
+        propertyName: type
+        mapping:
+          and: '#/components/schemas/AndCondition'
+          or: '#/components/schemas/OrCondition'
+          telemetry: '#/components/schemas/TelemetryCondition'
+          state: '#/components/schemas/StateCondition'
+      oneOf:
+        - $ref: '#/components/schemas/AndCondition'
+        - $ref: '#/components/schemas/OrCondition'
+        - $ref: '#/components/schemas/TelemetryCondition'
+        - $ref: '#/components/schemas/StateCondition'
+
+    AndCondition:
+      type: object
+      description: Истинно, когда истинны все вложенные условия
+      required: [type, conditions]
+      properties:
+        type:
+          type: string
+          enum: [and]
+        conditions:
+          type: array
+          minItems: 2
+          items:
+            $ref: '#/components/schemas/Condition'
+
+    OrCondition:
+      type: object
+      description: Истинно, когда истинно хотя бы одно вложенное условие
+      required: [type, conditions]
+      properties:
+        type:
+          type: string
+          enum: [or]
+        conditions:
+          type: array
+          minItems: 2
+          items:
+            $ref: '#/components/schemas/Condition'
+
+    TelemetryCondition:
+      type: object
+      description: Текущее показание устройства отвечает порогу
+      required: [type, device_id, metric, operator, value]
+      properties:
+        type:
+          type: string
+          enum: [telemetry]
+        device_id:
+          $ref: '#/components/schemas/UUID'
+        metric:
+          type: string
+          example: temperature
+        operator:
+          type: string
+          enum: [lt, lte, gt, gte, eq]
+          example: lt
+        value:
+          type: number
+          example: 18
+
+    StateCondition:
+      type: object
+      description: Устройство находится в заданном статусе
+      required: [type, device_id, state]
+      properties:
+        type:
+          type: string
+          enum: [state]
+        device_id:
+          $ref: '#/components/schemas/UUID'
+        state:
+          type: string
+          example: closed
+
+    Action:
+      type: object
+      description: Команда устройству, которую сценарий выполняет при срабатывании
+      required: [device_id, capability]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        device_id:
+          $ref: '#/components/schemas/UUID'
+        capability:
+          type: string
+          description: Код команды из списка возможностей модели устройства
+          example: heating.switch
+        params:
+          type: object
+          additionalProperties: true
+          example:
+            state: 'on'
+        position:
+          type: integer
+          description: Порядок выполнения среди действий сценария
+          example: 1
+
+    ScenarioCreate:
+      type: object
+      required: [name, trigger, actions]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          example: Тепло, если стало холодно
+        enabled:
+          type: boolean
+          description: Сценарий сразу включён. По умолчанию — `true`
+          default: true
+        trigger:
+          $ref: '#/components/schemas/Trigger'
+        condition:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Condition'
+          description: Необязательное условие. `null` — условия нет
+        actions:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/Action'
+
+    Scenario:
+      type: object
+      required: [id, home_id, name, enabled, trigger, actions]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        home_id:
+          $ref: '#/components/schemas/UUID'
+        name:
+          type: string
+          example: Тепло, если стало холодно
+        enabled:
+          type: boolean
+          example: true
+        trigger:
+          $ref: '#/components/schemas/Trigger'
+        condition:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Condition'
+          description: Необязательное условие. `null` — условия нет
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Action'
+
+    TelemetryPoint:
+      type: object
+      required: [time]
+      properties:
+        time:
+          type: string
+          format: date-time
+          description: Начало интервала агрегации или время показания
+          example: '2026-12-08T17:00:00Z'
+        value:
+          type: number
+          description: Значение показания. Только при `interval=raw`
+          example: 21.4
+        avg:
+          type: number
+          description: Среднее за интервал. Только при агрегации
+          example: 21.1
+        min:
+          type: number
+          description: Минимум за интервал. Только при агрегации
+          example: 20.8
+        max:
+          type: number
+          description: Максимум за интервал. Только при агрегации
+          example: 21.4
+
+    TelemetrySeries:
+      type: object
+      required: [device_id, metric, unit, interval, points]
+      properties:
+        device_id:
+          $ref: '#/components/schemas/UUID'
+        metric:
+          type: string
+          example: temperature
+        unit:
+          type: string
+          description: Единица измерения
+          example: °C
+        interval:
+          type: string
+          enum: [raw, 1h, 1d]
+          example: 1h
+        points:
+          type: array
+          items:
+            $ref: '#/components/schemas/TelemetryPoint'
